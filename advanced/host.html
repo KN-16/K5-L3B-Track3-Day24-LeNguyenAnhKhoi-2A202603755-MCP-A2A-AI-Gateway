@@ -1,0 +1,75 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Olist · Điều tra đơn hàng</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5ef;color:#182e26;font:15px/1.5 system-ui}
+main{max-width:1200px;margin:auto;padding:32px}h1{font:700 32px/1.2 system-ui,"Segoe UI",sans-serif;margin:0 0 18px}
+nav,form,.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+button,input,select{font:inherit;padding:7px 12px;border:1px solid #aab8ac;border-radius:5px;background:white;color:inherit}
+button{cursor:pointer}button[aria-pressed=true],button.primary{color:white;background:#195c46}button:disabled{opacity:.55}
+section.card,iframe{border:1px solid #d2ddd2;background:white;border-radius:8px;padding:18px}
+iframe{width:100%;padding:0;min-height:300px}.grid{display:grid;grid-template-columns:1.2fr 1fr;gap:16px}
+h2{font:600 22px/1.3 system-ui,"Segoe UI",sans-serif;margin:0 0 14px}ol{padding-left:34px}li{padding:4px 0;border-bottom:1px solid #e7ece6}
+#timeline{max-height:460px;overflow:auto;font:13px/1.5 monospace}#chat p{overflow-wrap:anywhere}
+#summary,#retry{font-weight:650;color:#166346}body [hidden]{display:none}@media(max-width:700px){main{padding:15px}.grid{grid-template-columns:1fr}}
+</style><main><h1>Điều tra đơn hàng Olist</h1><nav><button id="reviewTab" aria-pressed="true">Duyệt kết quả</button>
+<button id="liveTab" aria-pressed="false">Điều tra trực tiếp</button></nav>
+<div class="controls"><label>Case <select id="cases"></select></label><button class="primary" id="go">Mở case</button><span role="status" id="status"></span></div>
+<iframe id="view" sandbox="allow-scripts" title="MCP App duyệt case"></iframe>
+<div class="grid" id="live" hidden><section class="card"><h2>Timeline điều tra</h2><p id="retry"></p><ol id="timeline"></ol></section>
+<section class="card"><h2>Kết luận và trao đổi</h2><p id="summary"></p><div id="chat" aria-live="polite"></div>
+<form id="ask"><input id="question" required aria-label="Câu hỏi" placeholder="Hoàn bao nhiêu?"><button id="send" disabled>Gửi</button></form></section></div></main>
+<script>
+const el=id=>document.getElementById(id),frame=el("view");
+let ready=false,selected=null,live=false,thread,state={},busy=false;
+const rpc=async(name,args={})=>(await fetch("/tool",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,arguments:args})})).json();
+const post=m=>frame.contentWindow.postMessage({jsonrpc:"2.0",...m},"*");
+async function review(){if(!ready||!el("cases").value)return;const id=selected=el("cases").value;
+ post({method:"ui/notifications/tool-input",params:{arguments:{case_id:id}}});
+ const result=await rpc("review_case",{case_id:id});if(id===selected)post({method:"ui/notifications/tool-result",params:result})}
+window.addEventListener("message",async({source,data:m})=>{
+ if(source!==frame.contentWindow||m?.jsonrpc!=="2.0")return;
+ if(m.method==="ui/initialize")post({id:m.id,result:{protocolVersion:"2026-01-26",hostInfo:{name:"Olist review host",version:"1"},hostCapabilities:{}}});
+ if(m.method==="ui/notifications/initialized"){ready=true;await review()}
+ if(m.method==="ui/notifications/size-changed" && Number.isFinite(m.params.height))frame.style.height=Math.min(1400,m.params.height+12)+"px";
+ if(m.method==="tools/call"&&m.params.name==="flag_case"&&m.params.arguments.case_id===selected)
+ post({id:m.id,result:await rpc("flag_case",m.params.arguments)});
+});
+async function init(){const res=await rpc("list_cases");const ids=res.structuredContent.result;
+ for(const id of ids){el("cases").add(new Option(id,id))}frame.srcdoc=await(await fetch("/resource")).text()}
+function mode(on){live=on;frame.hidden=on;el("live").hidden=!on;
+ el("reviewTab").setAttribute("aria-pressed",!on);el("liveTab").setAttribute("aria-pressed",on);
+ el("go").textContent=on?"Chạy điều tra":"Mở case";el("status").textContent=""}
+el("reviewTab").onclick=()=>mode(false);el("liveTab").onclick=()=>mode(true);
+function append(id,tag,text){const node=document.createElement(tag);node.textContent=text;el(id).append(node);return node}
+let tools={},retries=0;
+function apply(event){
+ if(event.type==="STATE_SNAPSHOT")state=event.snapshot;
+ for(const patch of event.delta instanceof Array?event.delta:[]){
+ if(patch.op==="add"&&patch.path==="/timeline/-"){state.timeline.push(patch.value);
+ append("timeline","li",patch.value.actor+" · "+(patch.value.decision_code||patch.value.event_type))}
+ if(patch.op==="replace"&&patch.path==="/output"){state.output=patch.value;el("summary").textContent=state.output.assessment.primary_issue+" · confidence "+state.output.assessment.confidence}
+ if(patch.op==="replace"&&patch.path==="/status")state.status=patch.value;
+ }
+ if(event.type==="TOOL_CALL_START")tools[event.toolCallId]=event.toolCallName;
+ if(event.type==="TOOL_CALL_RESULT"){const r=JSON.parse(event.content);retries+=r.retries;
+ if(r.retries)el("retry").textContent="Retry · "+retries+"   |   "+tools[event.toolCallId]+" (+"+r.retries+")"}
+ if(event.type==="TEXT_MESSAGE_CONTENT")append("chat","p",event.delta);
+ if(event.type==="RUN_FINISHED")el("status").textContent="Hoàn tất";
+ if(event.type==="RUN_ERROR")el("status").textContent=event.message;
+}
+async function stream(question){
+ if(busy)return;busy=true;el("go").disabled=el("send").disabled=el("cases").disabled=true;el("status").textContent="Đang xử lý…";
+ if(!question){thread=crypto.randomUUID();state={};tools={};retries=0;
+ for(const id of ["timeline","retry","summary","chat"])el(id).replaceChildren()}else append("chat","p","Bạn · "+question);
+ try{const input={threadId:thread,runId:crypto.randomUUID(),state:{},tools:[],context:[],
+ messages:question?[{role:"user",id:crypto.randomUUID(),content:question}]:[],forwardedProps:question?{}:{case_id:el("cases").value}};
+ const res=await fetch("/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+ if(!res.ok)throw Error("Yêu cầu không hợp lệ");
+ const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();let buf="";
+ while(true){const {value,done}=await reader.read();if(done)break;buf+=value;
+ let i;while((i=buf.indexOf("\n\n"))>=0){const event=buf.slice(0,i);buf=buf.slice(i+2);if(event.startsWith("data: "))apply(JSON.parse(event.slice(6)))}}
+ }catch(e){el("status").textContent=e.message}finally{busy=false;el("go").disabled=el("cases").disabled=false;el("send").disabled=!state.output}
+}
+el("go").onclick=()=>live?stream(null):review();
+el("ask").onsubmit=e=>{e.preventDefault();const q=el("question").value;el("question").value="";stream(q)};
+init().catch(e=>el("status").textContent=e.message);
+</script></html>

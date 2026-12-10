@@ -106,9 +106,23 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 AI đã dùng (công cụ, cho phần nào), tài liệu đã đọc, người đã trao đổi:
 
 - **Công cụ AI đã sử dụng:** Sử dụng trợ lý AI (OpenAI Codex) để hỗ trợ đối chiếu và gợi ý code, cũng như hỗ trợ phản biện các nhận xét, đánh giá và phân tích trong quá trình hoàn thiện bài.
-- **Tài liệu đã đọc:** `README.md`, `RULES.md`, `RUBRIC.md`, `CHECKPOINTS.md`, `SUBMISSION.md`, các hướng dẫn trong `docs/` (`GUIDE.md`, `mock-server.md`, `resilience.md`) và các đặc tả schema/scoring trong `contracts/`.
+- **Tài liệu đã đọc:** `README.md`, `RULES.md`, `RUBRIC.md`, `CHECKPOINTS.md`, `SUBMISSION.md`, các hướng dẫn trong `docs/` (`GUIDE.md`, `mock-server.md`, `resilience.md`, `advanced/01-mcp-apps.md`, `advanced/02-ag-ui.md`) và các đặc tả schema/scoring trong `contracts/`.
 - **Người đã trao đổi:** Không có; toàn bộ bài làm và kết quả được thực hiện độc lập theo quy định bài cá nhân.
 
 ## 6. Bonus (nếu làm)
 
-Chưa cập nhật trong commit bài chính; phần bonus (MCP Apps và AG-UI) sẽ được bổ sung ở commit tiếp theo.
+Tôi thực hiện cả hai bài nâng cao **MCP Apps** và **AG-UI** trong thư mục `advanced/`, dùng chung host local `advanced/host.py`. Cách cài đặt, khởi chạy và kiểm thử được ghi rõ trong [advanced/README.md](../../advanced/README.md). Chạy kiểm thử `pytest -q tests advanced/test_bonus.py` đạt `67/67` passed (gồm 65 test bài chính và 2 test in-process/SSE cho phần bonus).
+
+### 6.1 MCP Apps (`advanced/review.py`, `advanced/review.html`)
+
+- **Triển khai & kiểm thử:** MCP server `case-review` chỉ đọc `outputs/` và `traces/trace.jsonl`, cung cấp `review_case(case_id)` gắn resource `ui://case-review/review.html` (MIME `text/html;profile=mcp-app`), `flag_case(case_id, reason_code)` với `visibility=["app"]` ghi idempotent vào `review/flags.jsonl` (không chỉnh sửa `outputs/`), cùng `list_cases()` và `list_flagged()`. Test client in-process (`mcp.Client`) xác nhận kiểm tra metadata UI, phát hiện ref chưa liên kết `tool_result_consumed`, chặn path traversal (`../secrets`) bằng `CASE_ID_PATTERN`, và tính idempotent của `flag_case`.
+- **Demo & trao đổi thiết kế:** Trên giao diện host, tôi duyệt lần lượt 3 case `L3A_MOCK_007`, `L3A_MOCK_021` và `L3A_MOCK_005`, sau đó đánh dấu `L3A_MOCK_005` với mã `CHECK_RESPONSIBILITY` vì `items` rỗng chưa chỉ ra seller. Việc tách server duyệt khỏi Evidence Gateway giữ cho gateway nguồn bằng chứng bất biến, tránh trộn quyền ghi cờ vận hành với audit log bằng chứng. Con người nên duyệt trước khi hoàn tiền ở các case có `confidence` thấp, khoản hoàn lớn hoặc tồn tại `data_conflicts`. Qua kênh `postMessage` vào iframe sandbox, chỉ truyền kết quả duyệt và metadata cần thiết — tuyệt đối không đưa `MCP_API_KEY`, `.env`, prompt, chain-of-thought hay dữ liệu cá nhân thô của khách hàng.
+
+![Màn hình duyệt case MCP Apps sau khi mở 3 case và đánh dấu L3A_MOCK_005](../../advanced/demo/case-review.png)
+
+### 6.2 AG-UI (`advanced/investigate.py`, `advanced/host.py`, `advanced/host.html`)
+
+- **Triển khai & kiểm thử:** Không sửa `solve_case`; backend bọc gateway và trace bằng `LiveGateway` (đủ `call()`/`try_call()`) và `LiveTrace`, rồi mã hóa SSE bằng `ag_ui.encoder.EventEncoder`. Bộ test kiểm tra đầy đủ thứ tự `RUN_STARTED` → `STATE_SNAPSHOT` / `STEP_*` / `TOOL_CALL_*` / `STATE_DELTA` → `TEXT_MESSAGE_*` → `RUN_FINISHED`, xác minh áp dụng tuần tự snapshot + delta thu được `status="done"` với đủ 5 loại event bắt buộc, câu hỏi nối tiếp trong cùng `threadId` trả lời trực tiếp từ output vừa có, và lỗi từ solver được chuyển thành `RUN_ERROR` không treo stream. Trace demo được tách riêng sang `traces/agui-trace.jsonl`.
+- **Demo & trao đổi thiết kế:** Khi chạy `mock-server` ở điều kiện `--fault-rate 0.05`, case `L3A_MOCK_005` gặp lỗi 503 ở `get_payments`, thực hiện `1` lần retry (`get_payments (+1)`) và vẫn hoàn tất với kết luận `unavailable_order_paid` (`confidence = 0,97`). Khi hỏi tiếp `"Hoàn bao nhiêu?"` trong cùng thread, khung chat trả lời `245.66 BRL` lấy trực tiếp từ output đã lưu. Trong thiết kế stream, `TOOL_CALL_RESULT` chỉ gửi tóm tắt (`evidence_ref`, `domain`, `found`, `retries`) thay vì toàn bộ bản ghi để tránh lộ dữ liệu khách hàng và giảm kích thước gói tin; `STATE_SNAPSHOT` dùng để khởi tạo hoặc đồng bộ lại toàn bộ trạng thái khi client vừa kết nối/mất đồng bộ, còn `STATE_DELTA` dùng để cập nhật tăng dần timeline và output; khi người dùng đóng tab giữa chừng, nhánh `finally` trong generator SSE sẽ hủy `asyncio.Task` đang chạy để dừng các lượt gọi MCP tiếp theo.
+
+![Giao diện AG-UI hiển thị timeline có retry get_payments (+1) ở fault=0.05 và phần hỏi đáp L3A_MOCK_005](../../advanced/demo/ag-ui.png)

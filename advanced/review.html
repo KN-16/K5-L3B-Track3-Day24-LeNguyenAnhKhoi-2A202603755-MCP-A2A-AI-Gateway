@@ -1,0 +1,39 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><title>Duyệt case</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.55 system-ui;color:#21332e;margin:0;padding:16px}
+h2{font:600 22px/1.3 system-ui,"Segoe UI",sans-serif;margin:0}h3{font-size:16px;margin-bottom:4px}p,ul{margin:5px 0}
+code{font-size:12px;overflow-wrap:anywhere}section{padding:12px 0;border-bottom:1px solid #d9e3dd}
+button,select{border:1px solid #9dac9f;border-radius:5px;padding:8px;color:inherit}button{background:#145940;color:white}
+</style><h2 id="cid">Duyệt case</h2><p id="assessment"></p><section><strong id="amount"></strong>
+<p id="parties"></p><p id="conflicts"></p><ul id="lines"></ul></section>
+<h3>Bằng chứng theo agent</h3><ul id="refs"></ul>
+<section><label>Lý do <select id="reason"><option>CHECK_RESPONSIBILITY</option><option>CHECK_REFUND</option><option>SOURCE_CONFLICT</option></select></label>
+<button id="flag" disabled>Đánh dấu</button> <span id="status" role="status"></span></section>
+<details><summary>Timeline</summary><ol id="timeline"></ol></details>
+<script>
+const el=id=>document.getElementById(id);
+const send=m=>parent.postMessage({jsonrpc:"2.0",...m},"*");
+let active=null, seq=1, flagId;
+function list(id,values){const target=el(id);target.replaceChildren();for(const value of values){
+ const li=document.createElement("li");li.textContent=value;target.append(li)}}
+window.addEventListener("message",({source,data:m})=>{
+ if(source!==parent || m?.jsonrpc!=="2.0")return;
+ if(m.id===1 && m.result)send({method:"ui/notifications/initialized"});
+ if(m.method==="ui/notifications/tool-input"){active=null;el("flag").disabled=true;el("status").textContent=""}
+ if(m.method==="ui/notifications/tool-result"){
+ const d=m.params.structuredContent;if(!d?.assessment)return;
+ active=d.case_id;el("cid").textContent=active;el("flag").disabled=false;
+ el("assessment").textContent=[d.assessment.primary_issue,d.assessment.case_status,"Confidence "+d.assessment.confidence].join(" · ");
+ const f=d.financial_resolution;el("amount").textContent="Đề xuất hoàn "+f.recommended_refund_brl.toFixed(2)+" BRL";
+ el("parties").textContent="Trách nhiệm · "+(d.responsible_parties.map(x=>x.party_id||x.party_type).join(", ")||"Chưa xác định");
+ el("conflicts").textContent="Xung đột nguồn · "+(d.data_conflicts.map(x=>x.field+" → "+x.selected_source).join(", ")||"Không có");
+ list("lines",f.refund_lines.map(x=>x.reason_code+" · "+x.amount_brl+" BRL · "+x.entity_id));
+ list("refs",d.evidence_refs.map(x=>(x.actors.join(", ")||"không liên kết")+" · "+x.ref));
+ list("timeline",d.timeline.map(x=>[x.occurred_at,x.actor,x.event_type,x.decision_code].filter(Boolean).join(" · ")));
+ }
+ if(flagId && m.id===flagId)el("status").textContent=m.result&&!m.result.isError?"Đã đánh dấu "+active:"Đánh dấu thất bại";
+});
+el("flag").onclick=()=>{flagId=++seq;send({id:flagId,method:"tools/call",params:{name:"flag_case",arguments:{case_id:active,reason_code:el("reason").value}}})};
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"case-review",version:"1"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+new ResizeObserver(()=>send({method:"ui/notifications/size-changed",params:{width:document.body.scrollWidth,height:document.body.scrollHeight}})).observe(document.body);
+</script></html>
